@@ -48,6 +48,10 @@ struct Cli {
     #[arg(long, global = true, value_name = "FACTOR", value_parser = hud_scale)]
     hud_scale: Option<f32>,
 
+    /// Anchor corner or edge for the HUD pill.
+    #[arg(long, global = true, value_enum, default_value_t = overlay::HudAnchor::TopCenter)]
+    hud_anchor: overlay::HudAnchor,
+
     /// Display server to use. Normally detected automatically.
     #[cfg(target_os = "linux")]
     #[arg(long, global = true, value_name = "wayland|x11")]
@@ -135,6 +139,7 @@ impl Cli {
         overlay::HudOptions {
             top_offset: self.hud_top_offset,
             scale: self.hud_scale,
+            anchor: self.hud_anchor,
         }
     }
 
@@ -498,6 +503,12 @@ fn dispatch(cli: Cli) -> Result<(), Error> {
                 PathBuf::from(scale.to_string()),
             ]);
         }
+        if cli.hud_anchor != overlay::HudAnchor::default() {
+            command.extend([
+                PathBuf::from("--hud-anchor"),
+                PathBuf::from(cli.hud_anchor.as_str()),
+            ]);
+        }
         let config = serde_json::json!({"mcp":{"servers":{"deskdive":{
             "type":"local", "command":serde_json::to_value(command)?
         }}}});
@@ -544,6 +555,25 @@ fn appkit_only_starts_for_commands_that_use_the_hud() {
     assert!(!needs_appkit(&["deskdive", "mcp", "--print-config"]));
     assert!(!needs_appkit(&["deskdive", "run", "--headless"]));
     assert!(needs_appkit(&["deskdive", "doctor"]));
+}
+
+#[test]
+fn hud_anchor_defaults_to_top_center_and_parses_all_anchors() {
+    let default_cli = Cli::try_parse_from(["deskdive", "doctor"]).unwrap();
+    assert_eq!(default_cli.hud_options().anchor, overlay::HudAnchor::TopCenter);
+
+    for (flag, expected) in [
+        ("top-left", overlay::HudAnchor::TopLeft),
+        ("top-center", overlay::HudAnchor::TopCenter),
+        ("top-right", overlay::HudAnchor::TopRight),
+        ("bottom-left", overlay::HudAnchor::BottomLeft),
+        ("bottom-center", overlay::HudAnchor::BottomCenter),
+        ("bottom-right", overlay::HudAnchor::BottomRight),
+    ] {
+        let cli = Cli::try_parse_from(["deskdive", "--hud-anchor", flag, "mcp"]).unwrap();
+        assert_eq!(cli.hud_options().anchor, expected);
+        assert_eq!(expected.as_str(), flag);
+    }
 }
 
 #[cfg(all(test, target_os = "linux"))]

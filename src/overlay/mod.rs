@@ -37,7 +37,7 @@ pub fn platform_overlay_with_top_offset(
 ) -> Result<std::sync::Arc<dyn Overlay>, OverlayError> {
     platform_overlay_with_options(HudOptions {
         top_offset,
-        scale: None,
+        ..Default::default()
     })
 }
 
@@ -100,11 +100,36 @@ mod tests {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, clap::ValueEnum)]
+pub enum HudAnchor {
+    TopLeft,
+    #[default]
+    TopCenter,
+    TopRight,
+    BottomLeft,
+    BottomCenter,
+    BottomRight,
+}
+
+impl HudAnchor {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::TopLeft => "top-left",
+            Self::TopCenter => "top-center",
+            Self::TopRight => "top-right",
+            Self::BottomLeft => "bottom-left",
+            Self::BottomCenter => "bottom-center",
+            Self::BottomRight => "bottom-right",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct HudOptions {
     /// Physical pixels, including on Retina displays.
     pub top_offset: u32,
     pub scale: Option<f32>,
+    pub anchor: HudAnchor,
 }
 
 impl Default for HudOptions {
@@ -112,6 +137,7 @@ impl Default for HudOptions {
         Self {
             top_offset: DEFAULT_TOP_OFFSET,
             scale: None,
+            anchor: HudAnchor::default(),
         }
     }
 }

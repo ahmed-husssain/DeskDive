@@ -217,7 +217,7 @@ impl NativeOverlay {
     pub fn with_top_offset(top_offset: u32) -> ResultOf<Self> {
         Self::with_options(HudOptions {
             top_offset,
-            scale: None,
+            ..Default::default()
         })
     }
 
@@ -431,7 +431,7 @@ impl<S: Surfaces> Hud<S> {
             events,
             HudOptions {
                 top_offset,
-                scale: None,
+                ..Default::default()
             },
             Shared::default(),
         )

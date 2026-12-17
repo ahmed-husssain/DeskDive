@@ -114,9 +114,34 @@ impl PillLayout {
             host,
             HudOptions {
                 top_offset,
-                scale: None,
+                ..Default::default()
             },
         )
+    }
+
+    fn anchor_bounds(host: Rect, w: u32, h: u32, scale: f32, options: HudOptions) -> Rect {
+        let edge_margin = (DEFAULT_TOP_OFFSET as f32 * scale).round() as u32;
+        let max_x = host.width.saturating_sub(w);
+        let max_y = host.height.saturating_sub(h);
+        let x_off = match options.anchor {
+            HudAnchor::TopLeft | HudAnchor::BottomLeft => edge_margin.min(max_x),
+            HudAnchor::TopCenter | HudAnchor::BottomCenter => max_x / 2,
+            HudAnchor::TopRight | HudAnchor::BottomRight => max_x.saturating_sub(edge_margin),
+        };
+        let y_off = match options.anchor {
+            HudAnchor::TopLeft | HudAnchor::TopCenter | HudAnchor::TopRight => {
+                options.top_offset.min(max_y)
+            }
+            HudAnchor::BottomLeft | HudAnchor::BottomCenter | HudAnchor::BottomRight => {
+                max_y.saturating_sub(edge_margin)
+            }
+        };
+        Rect {
+            x: host.x.saturating_add_unsigned(x_off),
+            y: host.y.saturating_add_unsigned(y_off),
+            width: w,
+            height: h,
+        }
     }
 
     pub fn with_options(scene: &Scene, host: Rect, options: HudOptions) -> Self {
@@ -152,14 +177,7 @@ impl PillLayout {
         let px = |v: u32| (v as f32 * scale).round() as u32;
         let w = px(width).min(host.width);
         let h = px(height).min(host.height);
-        let bounds = Rect {
-            x: host.x.saturating_add_unsigned((host.width - w) / 2),
-            y: host
-                .y
-                .saturating_add_unsigned(options.top_offset.min(host.height - h)),
-            width: w,
-            height: h,
-        };
+        let bounds = Self::anchor_bounds(host, w, h, scale, options);
         Self::logical(&scene.pill, width, height, stacked).physical(host, bounds, scale)
     }
 
@@ -186,16 +204,7 @@ impl PillLayout {
         let px = |n: u32| (n as f32 * scale).round() as u32;
         let w = px(width).min(host.width);
         let h = px(height).min(host.height);
-        let bounds = Rect {
-            x: host
-                .x
-                .saturating_add_unsigned((host.width.saturating_sub(w)) / 2),
-            y: host
-                .y
-                .saturating_add_unsigned(options.top_offset.min(host.height.saturating_sub(h))),
-            width: w,
-            height: h,
-        };
+        let bounds = Self::anchor_bounds(host, w, h, scale, options);
         let mut logical = Self::logical(&scene.pill, width, height, stacked);
         // Reserve the entire Stop column, including above stacked controls.
         if stacked {
@@ -511,6 +520,7 @@ mod tests {
                 let options = HudOptions {
                     top_offset: 76 + 18,
                     scale: Some(scale),
+                    ..Default::default()
                 };
                 for pill in [
                     PillState::Running,
@@ -608,6 +618,7 @@ mod tests {
             HudOptions {
                 top_offset: u32::MAX,
                 scale: Some(1.),
+                ..Default::default()
             },
         );
         assert_eq!(layout.bounds.width, 280);
@@ -636,11 +647,89 @@ mod tests {
             HudOptions {
                 top_offset: 0,
                 scale: Some(3.),
+                ..Default::default()
             },
         );
         let b = layout.badge("Ctrl+A");
         assert!(b.x >= host.x && b.x + b.width as i32 <= host.x + host.width as i32);
         assert!(b.y >= layout.bounds.y + layout.bounds.height as i32);
         assert!(b.y + b.height as i32 <= host.y + host.height as i32);
+    }
+
+    #[test]
+    fn hud_anchors_position_and_clamp_pill_within_host() {
+        let host = Rect {
+            x: 100,
+            y: 50,
+            width: 1920,
+            height: 1080,
+        };
+        let s = scene();
+        let at = |anchor| {
+            PillLayout::with_options(
+                &s,
+                host,
+                HudOptions {
+                    anchor,
+                    ..Default::default()
+                },
+            )
+            .bounds
+        };
+
+        let tl = at(HudAnchor::TopLeft);
+        let tc = at(HudAnchor::TopCenter);
+        let tr = at(HudAnchor::TopRight);
+        let bl = at(HudAnchor::BottomLeft);
+        let bc = at(HudAnchor::BottomCenter);
+        let br = at(HudAnchor::BottomRight);
+
+        assert_eq!(tl.x, host.x + DEFAULT_TOP_OFFSET as i32);
+        assert_eq!(tl.y, host.y + DEFAULT_TOP_OFFSET as i32);
+        assert_eq!(tc.x, host.x + (host.width as i32 - tc.width as i32) / 2);
+        assert_eq!(tc.y, tl.y);
+        assert_eq!(
+            tr.x + tr.width as i32,
+            host.x + host.width as i32 - DEFAULT_TOP_OFFSET as i32
+        );
+        assert_eq!(tr.y, tl.y);
+
+        assert_eq!(bl.x, tl.x);
+        assert_eq!(
+            bl.y + bl.height as i32,
+            host.y + host.height as i32 - DEFAULT_TOP_OFFSET as i32
+        );
+        assert_eq!(bc.x, tc.x);
+        assert_eq!(bc.y, bl.y);
+        assert_eq!(br.x, tr.x);
+        assert_eq!(br.y, bl.y);
+
+        let tiny = Rect {
+            x: 0,
+            y: 0,
+            width: 280,
+            height: 120,
+        };
+        for anchor in [
+            HudAnchor::TopLeft,
+            HudAnchor::TopCenter,
+            HudAnchor::TopRight,
+            HudAnchor::BottomLeft,
+            HudAnchor::BottomCenter,
+            HudAnchor::BottomRight,
+        ] {
+            let b = PillLayout::live(
+                &s,
+                tiny,
+                HudOptions {
+                    anchor,
+                    top_offset: 500,
+                    scale: Some(1.),
+                },
+            )
+            .bounds;
+            assert!(b.x >= tiny.x && b.x + b.width as i32 <= tiny.x + tiny.width as i32);
+            assert!(b.y >= tiny.y && b.y + b.height as i32 <= tiny.y + tiny.height as i32);
+        }
     }
 }
