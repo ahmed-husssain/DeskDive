@@ -2449,3 +2449,50 @@ async fn a_long_request_scrolls_without_moving_actions_or_the_uplink_name() {
     assert!(rows(&before, 60, 300) != rows(after, 60, 300));
     assert!(rows(&before, 430, 480) == rows(after, 430, 480));
 }
+
+#[test]
+fn dragging_pill_status_bar_moves_past_threshold_and_snaps_on_release() {
+    let mut hud = live_on(1920, 96);
+    hud.windows.dock.as_mut().unwrap().height = 1080;
+    let mut events = hud.events.stream();
+    show(&mut hud, PillState::Running);
+    let start_bounds = hud.layout.as_ref().unwrap().bounds;
+    let status = hud.layout.as_ref().unwrap().status;
+    let drag_start = (start_bounds.x + status.x + 8, start_bounds.y + status.y + 8);
+
+    hud.windows.inputs.push(UiInput::Press(drag_start.0, drag_start.1));
+    // 2 px move stays below the 4 px drag threshold.
+    hud.windows
+        .inputs
+        .push(UiInput::Motion(drag_start.0 + 2, drag_start.1 + 2));
+    hud.poll().unwrap();
+    assert_eq!(hud.layout.as_ref().unwrap().bounds, start_bounds);
+
+    // Dragging past threshold moves the pill to a custom position.
+    hud.windows
+        .inputs
+        .push(UiInput::Motion(drag_start.0 - 200, drag_start.1 + 180));
+    hud.poll().unwrap();
+    let moved = hud.layout.as_ref().unwrap().bounds;
+    assert_eq!(moved.x, start_bounds.x - 200);
+    assert_eq!(moved.y, start_bounds.y + 180);
+
+    // Releasing near bottom-left snaps to BottomLeft.
+    let bl = PillLayout::with_options(
+        hud.scene.as_ref().unwrap(),
+        hud.layout.as_ref().unwrap().host,
+        HudOptions {
+            placement: Some(HudPlacement::Anchor(crate::config::HudAnchor::BottomLeft)),
+            ..Default::default()
+        },
+    )
+    .bounds;
+    let snap_dx = bl.x - start_bounds.x + 10;
+    let snap_dy = bl.y - start_bounds.y - 10;
+    hud.windows
+        .inputs
+        .push(UiInput::Release(drag_start.0 + snap_dx, drag_start.1 + snap_dy));
+    hud.poll().unwrap();
+    assert_eq!(hud.layout.as_ref().unwrap().bounds, bl);
+    assert!(events.next().now_or_never().is_none());
+}

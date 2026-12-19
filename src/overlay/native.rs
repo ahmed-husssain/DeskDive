@@ -530,6 +530,18 @@ struct Hud<S> {
     expired_presentation: Option<u64>,
     last_panel_gen: Option<u64>,
     options: HudOptions,
+    placement: Option<HudPlacement>,
+    pill_drag: Option<PillDrag>,
+}
+
+struct PillDrag {
+    start_pointer: (i32, i32),
+    start_bounds: Rect,
+    host: Rect,
+    scale: f32,
+    top_offset: u32,
+    active: bool,
+    last_pointer: (i32, i32),
 }
 
 impl<S: Surfaces> Hud<S> {
@@ -583,6 +595,8 @@ impl<S: Surfaces> Hud<S> {
             countdown: None,
             expired_presentation: None,
             last_panel_gen: Some(0),
+            placement: options.placement,
+            pill_drag: None,
             options,
             shared,
             context: HudContext::default(),
@@ -711,6 +725,9 @@ impl<S: Surfaces> Hud<S> {
             }
             Command::Anchor(v) => {
                 self.options.anchor = v;
+                if !self.chrome.compact {
+                    self.placement = Some(HudPlacement::Anchor(v));
+                }
                 self.relayout()
             }
             Command::Tray(v) => {
@@ -1042,6 +1059,7 @@ impl<S: Surfaces> Hud<S> {
             .unwrap_or(chosen.bounds);
         let mut options = self.options.clone();
         options.scale = Some(chosen.scale_factor as f32);
+        options.placement = self.placement.or(options.placement);
         self.renderer.displays = displays;
         Ok(PillLayout::layout(
             scene,
@@ -1430,6 +1448,66 @@ impl<S: Surfaces> Hud<S> {
         Ok(())
     }
 
+    fn begin_pill_drag(&mut self, state: &PillState, x: i32, y: i32, now: Instant) {
+        if self.desired_editing || self.retired || !self.mapped {
+            return;
+        }
+        let Some(layout) = &self.layout else {
+            return;
+        };
+        if !layout.bounds.contains(x, y) {
+            return;
+        }
+        let lx = x - layout.bounds.x;
+        let ly = y - layout.bounds.y;
+        if !layout.contains(lx, ly)
+            || layout
+                .hit_test(state, lx, ly, now, InputSource::Physical)
+                .is_some()
+        {
+            return;
+        }
+        self.pill_drag = Some(PillDrag {
+            start_pointer: (x, y),
+            start_bounds: layout.bounds,
+            host: layout.host,
+            scale: layout.scale,
+            top_offset: self.options.top_offset,
+            active: false,
+            last_pointer: (x, y),
+        });
+    }
+
+    fn update_pill_drag(&mut self, x: i32, y: i32, snap: bool) -> bool {
+        let Some(drag) = self.pill_drag.as_mut() else {
+            return false;
+        };
+        let dx = x - drag.start_pointer.0;
+        let dy = y - drag.start_pointer.1;
+        if !drag.active {
+            let threshold = (PillLayout::DRAG_THRESHOLD_PX * drag.scale)
+                .round()
+                .max(1.0) as i32;
+            if i64::from(dx) * i64::from(dx) + i64::from(dy) * i64::from(dy)
+                < i64::from(threshold) * i64::from(threshold)
+            {
+                return false;
+            }
+            drag.active = true;
+        }
+        drag.last_pointer = (x, y);
+        self.placement = Some(PillLayout::placement_from_origin(
+            drag.host,
+            drag.start_bounds,
+            drag.scale,
+            drag.top_offset,
+            drag.start_bounds.x + dx,
+            drag.start_bounds.y + dy,
+            snap,
+        ));
+        true
+    }
+
     fn poll(&mut self) -> ResultOf<()> {
         let inputs = self.windows.poll()?;
         let retired = self.retire_cues();
@@ -1518,6 +1596,18 @@ impl<S: Surfaces> Hud<S> {
                 UiInput::CancelDrag if self.chrome.compact => {
                     self.chrome.cancel_drag();
                 }
+                UiInput::CancelDrag => {
+                    if let Some(last) = self
+                        .pill_drag
+                        .as_ref()
+                        .filter(|d| d.active)
+                        .map(|d| d.last_pointer)
+                    {
+                        self.update_pill_drag(last.0, last.1, true);
+                        redraw = true;
+                    }
+                    self.pill_drag = None;
+                }
                 UiInput::TogglePanel
                     if Chrome::allows_panel(&state, &self.context.presentation) =>
                 {
@@ -1538,6 +1628,20 @@ impl<S: Surfaces> Hud<S> {
                     }
                     repaint |= hovered != self.chrome.motion.hovered
                         || matches!(input, UiInput::Release(..));
+                }
+                UiInput::Press(x, y) => {
+                    self.begin_pill_drag(&state, x, y, now);
+                }
+                UiInput::Motion(x, y) => {
+                    if self.update_pill_drag(x, y, false) {
+                        redraw = true;
+                    }
+                }
+                UiInput::Release(x, y) => {
+                    if self.update_pill_drag(x, y, true) {
+                        redraw = true;
+                    }
+                    self.pill_drag = None;
                 }
                 UiInput::Escape | UiInput::FocusLost if self.chrome.open => {
                     self.chrome.close();

@@ -419,13 +419,19 @@ impl PillLayout {
         }
         let (w, h) = (l.bounds.width, l.bounds.height);
         let room = host.height.saturating_sub(h);
-        let left = preferred_right.map_or_else(
-            || host.width.saturating_sub(w) / 2,
-            |right| right.saturating_sub(w),
-        );
-        l.bounds.x = host.x.saturating_add_unsigned(left);
-        let top = options.top_offset.min(room);
-        l.bounds.y = host.y.saturating_add_unsigned(top);
+        if let Some(placement) = options.placement {
+            let bounds = Self::placement_bounds(host, w, h, s, options.top_offset, placement);
+            l.bounds.x = bounds.x;
+            l.bounds.y = bounds.y;
+        } else {
+            let left = preferred_right.map_or_else(
+                || host.width.saturating_sub(w) / 2,
+                |right| right.saturating_sub(w),
+            );
+            l.bounds.x = host.x.saturating_add_unsigned(left);
+            let top = options.top_offset.min(room);
+            l.bounds.y = host.y.saturating_add_unsigned(top);
+        }
         if let HudPresentation::Trusted(TrustedPresentation::DesktopReview {
             preview: Some(preview),
             ..
@@ -436,6 +442,7 @@ impl PillLayout {
                 PreviewGeometry::Target(t) => covered(t.point),
                 PreviewGeometry::Drag { from, to } => covered(from) || covered(to),
             } {
+                let top = l.bounds.y.saturating_sub(host.y) as u32;
                 l.bounds.y = host.y.saturating_add_unsigned(if top < room / 2 {
                     room.saturating_sub(top)
                 } else {
@@ -444,6 +451,128 @@ impl PillLayout {
             }
         }
         l
+    }
+
+    pub(super) const DRAG_THRESHOLD_PX: f32 = 4.0;
+    pub(super) const SNAP_RADIUS_PX: f32 = 28.0;
+
+    pub(super) fn anchor_bounds_for(
+        host: Rect,
+        w: u32,
+        h: u32,
+        scale: f32,
+        top_offset: u32,
+        anchor: crate::config::HudAnchor,
+    ) -> Rect {
+        use crate::config::HudAnchor::*;
+        let edge_margin = (DEFAULT_TOP_OFFSET as f32 * scale).round() as u32;
+        let max_x = host.width.saturating_sub(w);
+        let max_y = host.height.saturating_sub(h);
+        let x_off = match anchor {
+            TopLeft | MiddleLeft | BottomLeft => edge_margin.min(max_x),
+            TopRight | MiddleRight | BottomRight => max_x.saturating_sub(edge_margin),
+        };
+        let y_off = match anchor {
+            TopLeft | TopRight => top_offset.min(max_y),
+            MiddleLeft | MiddleRight => max_y / 2,
+            BottomLeft | BottomRight => max_y.saturating_sub(edge_margin),
+        };
+        Rect {
+            x: host.x.saturating_add_unsigned(x_off),
+            y: host.y.saturating_add_unsigned(y_off),
+            width: w,
+            height: h,
+        }
+    }
+
+    fn placement_bounds(
+        host: Rect,
+        w: u32,
+        h: u32,
+        scale: f32,
+        top_offset: u32,
+        placement: HudPlacement,
+    ) -> Rect {
+        match placement {
+            HudPlacement::Anchor(anchor) => {
+                Self::anchor_bounds_for(host, w, h, scale, top_offset, anchor)
+            }
+            HudPlacement::Custom { x_norm, y_norm } => {
+                let top_inset = top_offset.saturating_sub(DEFAULT_TOP_OFFSET);
+                let max_x = host.width.saturating_sub(w);
+                let max_y = host.height.saturating_sub(h);
+                let min_y = top_inset.min(max_y);
+                let x_off = (x_norm.clamp(0.0, 1.0) * max_x as f32).round() as u32;
+                let y_span = max_y.saturating_sub(min_y);
+                let y_off = min_y + (y_norm.clamp(0.0, 1.0) * y_span as f32).round() as u32;
+                Rect {
+                    x: host.x.saturating_add_unsigned(x_off.min(max_x)),
+                    y: host.y.saturating_add_unsigned(y_off.min(max_y)),
+                    width: w,
+                    height: h,
+                }
+            }
+        }
+    }
+
+    pub(super) fn placement_from_origin(
+        host: Rect,
+        bounds: Rect,
+        scale: f32,
+        top_offset: u32,
+        x: i32,
+        y: i32,
+        snap: bool,
+    ) -> HudPlacement {
+        use crate::config::HudAnchor::*;
+        let top_inset = top_offset.saturating_sub(DEFAULT_TOP_OFFSET);
+        let max_x = host.width.saturating_sub(bounds.width);
+        let max_y = host.height.saturating_sub(bounds.height);
+        let min_y_off = top_inset.min(max_y);
+        let clamped_x = (x - host.x).clamp(0, max_x as i32) as u32;
+        let clamped_y = (y - host.y).clamp(min_y_off as i32, max_y as i32) as u32;
+
+        if snap {
+            let snap_px = (Self::SNAP_RADIUS_PX * scale).round() as i32;
+            let px = host.x + clamped_x as i32;
+            let py = host.y + clamped_y as i32;
+            let mut best: Option<(i64, crate::config::HudAnchor)> = None;
+            for anchor in [
+                TopLeft,
+                TopRight,
+                MiddleLeft,
+                MiddleRight,
+                BottomLeft,
+                BottomRight,
+            ] {
+                let target =
+                    Self::anchor_bounds_for(host, bounds.width, bounds.height, scale, top_offset, anchor);
+                let dx = px - target.x;
+                let dy = py - target.y;
+                if dx.abs() <= snap_px && dy.abs() <= snap_px {
+                    let dist = i64::from(dx) * i64::from(dx) + i64::from(dy) * i64::from(dy);
+                    if best.is_none_or(|(best_dist, _)| dist < best_dist) {
+                        best = Some((dist, anchor));
+                    }
+                }
+            }
+            if let Some((_, anchor)) = best {
+                return HudPlacement::Anchor(anchor);
+            }
+        }
+
+        let x_norm = if max_x == 0 {
+            0.5
+        } else {
+            clamped_x as f32 / max_x as f32
+        };
+        let y_span = max_y.saturating_sub(min_y_off);
+        let y_norm = if y_span == 0 {
+            0.0
+        } else {
+            (clamped_y - min_y_off) as f32 / y_span as f32
+        };
+        HudPlacement::Custom { x_norm, y_norm }
     }
 
     pub(super) fn radius(&self) -> u32 {
@@ -945,5 +1074,58 @@ mod tests {
         assert!(b.x >= host.x && b.x + b.width as i32 <= host.x + host.width as i32);
         assert!(b.y >= layout.bounds.y + layout.bounds.height as i32);
         assert!(b.y + b.height as i32 <= host.y + host.height as i32);
+    }
+
+    #[test]
+    fn placement_from_origin_snaps_within_28px_and_clamps_custom_position() {
+        use crate::config::HudAnchor;
+        let host = Rect {
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1080,
+        };
+        let s = scene();
+        let tr = PillLayout::with_options(
+            &s,
+            host,
+            HudOptions {
+                placement: Some(HudPlacement::Anchor(HudAnchor::TopRight)),
+                ..Default::default()
+            },
+        )
+        .bounds;
+
+        let snapped = PillLayout::placement_from_origin(
+            host,
+            tr,
+            1.0,
+            DEFAULT_TOP_OFFSET,
+            tr.x - 20,
+            tr.y + 15,
+            true,
+        );
+        assert_eq!(snapped, HudPlacement::Anchor(HudAnchor::TopRight));
+
+        let custom = PillLayout::placement_from_origin(
+            host,
+            tr,
+            1.0,
+            DEFAULT_TOP_OFFSET,
+            400,
+            300,
+            true,
+        );
+        assert!(matches!(custom, HudPlacement::Custom { .. }));
+        let custom_bounds = PillLayout::with_options(
+            &s,
+            host,
+            HudOptions {
+                placement: Some(custom),
+                ..Default::default()
+            },
+        )
+        .bounds;
+        assert_eq!((custom_bounds.x, custom_bounds.y), (400, 300));
     }
 }

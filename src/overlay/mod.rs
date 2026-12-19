@@ -118,12 +118,19 @@ mod tests {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum HudPlacement {
+    Anchor(crate::config::HudAnchor),
+    Custom { x_norm: f32, y_norm: f32 },
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct HudOptions {
     /// Physical pixels, including on Retina displays.
     pub top_offset: u32,
     pub scale: Option<f32>,
     pub anchor: crate::config::HudAnchor,
+    pub placement: Option<HudPlacement>,
     pub style: crate::config::HudStyle,
     pub skin: crate::config::SkinId,
     pub locale: crate::i18n::Locale,
@@ -136,6 +143,7 @@ impl Default for HudOptions {
             top_offset: DEFAULT_TOP_OFFSET,
             scale: None,
             anchor: crate::config::HudAnchor::default(),
+            placement: None,
             style: crate::config::HudStyle::default(),
             skin: crate::config::SkinId::default(),
             locale: crate::i18n::Locale::default(),
